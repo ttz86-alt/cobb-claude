@@ -1,0 +1,501 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>إدارة دورات فراخ COBB</title>
+<style>
+  :root { --main:#1b7a4b; --bg:#f4f6f5; --card:#fff; --line:#dde3e0; --red:#c0392b; --txt:#222; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: Tahoma, Arial, sans-serif; background:var(--bg); color:var(--txt); font-size:15px; }
+  header { background:var(--main); color:#fff; padding:12px 14px; position:sticky; top:0; z-index:5; display:flex; justify-content:space-between; align-items:center; }
+  header h1 { font-size:17px; margin:0; }
+  nav { display:flex; gap:6px; overflow-x:auto; padding:8px; background:#fff; border-bottom:1px solid var(--line); }
+  nav button, .tabs button { white-space:nowrap; }
+  main { padding:12px; max-width:700px; margin:auto; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px; margin-bottom:12px; }
+  .card h2 { font-size:16px; margin:0 0 8px; color:var(--main); }
+  button { background:var(--main); color:#fff; border:0; border-radius:8px; padding:8px 12px; font-size:14px; cursor:pointer; }
+  button.ghost { background:#fff; color:var(--main); border:1px solid var(--main); }
+  button.danger { background:var(--red); }
+  button.small { padding:4px 8px; font-size:12px; }
+  input, select, textarea { width:100%; padding:8px; border:1px solid var(--line); border-radius:8px; font-size:15px; margin:4px 0 8px; background:#fff; }
+  label { font-size:13px; color:#555; }
+  .row { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th, td { border-bottom:1px solid var(--line); padding:6px 4px; text-align:right; }
+  .kpi { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  .kpi div { background:#eef6f1; border-radius:8px; padding:8px; }
+  .kpi b { display:block; font-size:18px; color:var(--main); }
+  .neg b { color:var(--red) !important; }
+  .tabs { display:flex; gap:6px; overflow-x:auto; margin-bottom:10px; }
+  .tabs button { background:#e7ece9; color:#333; }
+  .tabs button.on { background:var(--main); color:#fff; }
+  .muted { color:#777; font-size:12px; }
+  .alert { border-radius:8px; padding:8px 10px; margin-bottom:6px; background:#fff4d6; border:1px solid #e5b84b; font-size:13px; }
+  .alert.bad { background:#fde8e6; border-color:var(--red); }
+  .scroll { overflow-x:auto; }
+  #toast { position:fixed; bottom:16px; right:16px; left:16px; background:#222; color:#fff; border-radius:8px; padding:10px; text-align:center; display:none; z-index:9; }
+  .actions { display:flex; gap:6px; flex-wrap:wrap; }
+</style>
+<meta name="theme-color" content="#1b7a4b">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="icon" href="icon-192.png">
+</head>
+<body>
+<header>
+  <h1>🐔 إدارة دورات فراخ COBB</h1>
+</header>
+<nav>
+  <button class="ghost" onclick="go('cycles')">الدورات</button>
+  <button class="ghost" onclick="go('compare')">مقارنة الدورات</button>
+  <button class="ghost" onclick="go('price')">سعر البورصة</button>
+  <button class="ghost" onclick="exportData()">تصدير نسخة</button>
+  <button class="ghost" onclick="document.getElementById('importFile').click()">استيراد نسخة</button>
+  <input type="file" id="importFile" accept="application/json" style="display:none" onchange="importData(event)">
+</nav>
+<main id="app"></main>
+<div id="toast"></div>
+
+<script>
+// ===== التخزين =====
+const KEY = 'cobb_farm_v1';
+let db = { cycles: [], prices: [] };
+try { db = JSON.parse(localStorage.getItem(KEY)) || db; } catch (e) {}
+let view = 'cycles', currentId = null, tab = 'daily';
+
+function save() { try { localStorage.setItem(KEY, JSON.stringify(db)); } catch (e) { toast('تعذر الحفظ على هذا المتصفح. افتح الملف في Chrome'); } }
+function toast(m) { const t = document.getElementById('toast'); t.textContent = m; t.style.display = 'block'; clearTimeout(t.h); t.h = setTimeout(() => t.style.display = 'none', 3500); }
+let armed = null;
+function sure(key) { if (armed === key) { armed = null; return true; } armed = key; toast('اضغط مرة أخرى لتأكيد الحذف'); setTimeout(() => armed = null, 3500); return false; }
+function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
+function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function n(v) { return parseFloat(v) || 0; }
+function fmt(v, d = 0) { return Number(v || 0).toLocaleString('en-US', {maximumFractionDigits: d, minimumFractionDigits: d}); }
+function today() { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); }
+function ageOn(c, date) { return Math.round((Date.parse(date) - Date.parse(c.start)) / 86400000) || 0; }
+// أوزان كوب 500 (جرام) من اليوم 0 إلى 49 - مختلط الجنس، دليل 2022
+const STD_W = [42,55,71,90,112,138,168,202,240,283,330,382,440,503,570,639,711,786,864,945,1029,1116,1205,1296,1390,1486,1583,1682,1783,1886,1989,2094,2200,2306,2413,2521,2629,2738,2846,2954,3062,3170,3278,3384,3490,3595,3699,3801,3902,4001];
+// العلف التراكمي للطائر (جرام) من اليوم 7
+const STD_F = [180,220,264,314,371,435,508,588,672,763,861,966,1077,1195,1320,1451,1588,1731,1880,2034,2194,2359,2528,2702,2880,3063,3250,3441,3635,3833,4035,4241,4450,4663,4880,5100,5324,5552,5784,6020,6259,6502,6749];
+function stdW(a) { return a >= 0 && a <= 49 ? STD_W[a] : 0; }
+function cumF(a) { a = Math.max(0, Math.min(49, a)); return a < 7 ? 180 * a / 7 : STD_F[a - 7]; }
+function cycle() { return db.cycles.find(c => c.id === currentId); }
+function latestPrice() { return db.prices.length ? db.prices[db.prices.length - 1] : null; }
+
+function go(v, id) {
+  view = v; if (id !== undefined) currentId = id;
+  render();
+  window.scrollTo(0, 0);
+}
+
+function render() {
+  const app = document.getElementById('app');
+  if (view === 'cycles') app.innerHTML = viewCycles();
+  else if (view === 'cycle') app.innerHTML = viewCycle();
+  else if (view === 'compare') app.innerHTML = viewCompare();
+  else if (view === 'price') app.innerHTML = viewPrice();
+}
+
+// ===== الحسابات =====
+function calc(c) {
+  const daily = c.daily || [];
+  const last = daily.slice().reverse().find(d => n(d.avgWeight) > 0);   // آخر يوم فيه وزن
+  const dead = daily.reduce((s, d) => s + n(d.dead), 0);
+  const soldBirds = (c.sales || []).reduce((s, x) => s + n(x.birds), 0);
+  const alive = Math.max(0, n(c.chicks) - dead - soldBirds);
+  const feedKg = daily.reduce((s, d) => s + n(d.feedKg), 0);
+  const chickCost = n(c.chicks) * n(c.chickPrice);
+  const feedCost = feedKg * n(c.feedPrice);
+  const medCost = (c.meds || []).reduce((s, m) => s + n(m.cost), 0);
+  const vaccCost = (c.vaccines || []).reduce((s, v) => s + n(v.cost), 0);
+  const expCost = (c.expenses || []).reduce((s, e) => s + n(e.amount), 0);
+  const costs = chickCost + feedCost + medCost + vaccCost + expCost;
+  const sales = c.sales || [];
+  const soldKg = sales.reduce((s, x) => s + n(x.kg), 0);
+  const revenue = sales.reduce((s, x) => s + n(x.kg) * n(x.price), 0);
+  const avgW = last ? n(last.avgWeight) : 0;          // جرام
+  const liveKg = alive * avgW / 1000;                  // وزن الفراخ الحي المتبقي
+  const p = latestPrice();
+  const marketValue = p ? liveKg * n(p.price) : 0;     // قيمة الوزن الحالي بسعر البورصة
+  return {
+    dead, alive, feedKg, costs, chickCost, feedCost, medCost, vaccCost, expCost,
+    soldKg, revenue, liveKg, marketValue,
+    mort: n(c.chicks) ? dead / n(c.chicks) * 100 : 0,
+    fcr: soldKg + liveKg ? feedKg / (soldKg + liveKg) : 0,
+    avgW, weightDate: last ? last.date : '',
+    expected: revenue + marketValue - costs,
+    breakEven: liveKg ? Math.max(0, costs - revenue) / liveKg : 0,
+    net: revenue - costs
+  };
+}
+
+// ===== الدورات =====
+function viewCycles() {
+  let h = `<div class="card"><h2>دورة جديدة</h2>
+    <label>اسم الدورة</label><input id="cName" placeholder="مثال: دورة يناير 2027">
+    <div class="row">
+      <div><label>تاريخ البداية</label><input type="date" id="cStart" value="${today()}"></div>
+      <div><label>عدد الكتاكيت</label><input type="number" id="cChicks" value="120"></div>
+      <div><label>سعر الكتكوت</label><input type="number" step="0.01" id="cChickPrice"></div>
+      <div><label>سعر كيلو العلف</label><input type="number" step="0.01" id="cFeedPrice"></div>
+    </div>
+    <button onclick="addCycle()">إضافة الدورة</button></div>`;
+  if (!db.cycles.length) h += `<p class="muted">لا توجد دورات بعد.</p>`;
+  db.cycles.slice().reverse().forEach(c => {
+    const k = calc(c);
+    h += `<div class="card"><h2>${esc(c.name)} ${c.status === 'closed' ? '(مغلقة)' : ''}</h2>
+      <div class="muted">بدأت ${esc(c.start)} — ${fmt(c.chicks)} كتكوت</div>
+      <div class="kpi" style="margin:8px 0">
+        <div>العدد الحالي<b>${fmt(k.alive)}</b></div>
+        <div>النفوق<b>${fmt(k.mort, 1)}%</b></div>
+        <div>صافي الربح<b>${fmt(k.net)}</b></div>
+        <div>إجمالي التكاليف<b>${fmt(k.costs)}</b></div>
+      </div>
+      <div class="actions">
+        <button onclick="tab='daily';go('cycle','${c.id}')">فتح</button>
+        <button class="ghost" onclick="toggleClose('${c.id}')">${c.status === 'closed' ? 'إعادة فتح' : 'إغلاق الدورة'}</button>
+        <button class="danger small" onclick="delCycle('${c.id}')">حذف</button>
+      </div></div>`;
+  });
+  return h;
+}
+
+function addCycle() {
+  const name = document.getElementById('cName').value.trim();
+  if (!document.getElementById('cStart').value) return toast('اختر تاريخ البداية');
+  if (!name) return toast('اكتب اسم الدورة');
+  db.cycles.push({
+    id: uid(), name, start: document.getElementById('cStart').value,
+    chicks: n(document.getElementById('cChicks').value),
+    chickPrice: n(document.getElementById('cChickPrice').value),
+    feedPrice: n(document.getElementById('cFeedPrice').value),
+    status: 'active', daily: [], meds: [], vaccines: [], expenses: [], sales: []
+  });
+  save(); render();
+}
+function toggleClose(id) {
+  const c = db.cycles.find(x => x.id === id);
+  c.status = c.status === 'closed' ? 'active' : 'closed'; save(); render();
+}
+function delCycle(id) {
+  if (!sure('c' + id)) return;
+  db.cycles = db.cycles.filter(x => x.id !== id); save(); render();
+}
+
+// ===== تفاصيل الدورة =====
+function viewCycle() {
+  const c = cycle(); if (!c) return viewCycles();
+  const tabs = [['daily','المتابعة اليومية'],['meds','الأدوية'],['vacc','التحصينات'],['money','المصروفات والمبيعات'],['weight','الأوزان والمعيار'],['sum','الملخص'],['edit','تعديل الدورة']];
+  let h = `<div class="actions" style="margin-bottom:8px"><button class="ghost small" onclick="go('cycles')">⬅ رجوع</button></div>
+    <div class="card"><h2>${esc(c.name)}</h2><div class="muted">عمر الفراخ اليوم: ${Math.max(0, ageOn(c, today()))} يوم — العدد الحالي: ${fmt(calc(c).alive)}</div></div>
+    ${alerts(c)}
+    <div class="tabs">${tabs.map(([k,l]) => `<button class="${tab===k?'on':''}" onclick="tab='${k}';render()">${l}</button>`).join('')}</div>`;
+  if (tab === 'daily') h += tabDaily(c);
+  if (tab === 'meds') h += tabMeds(c);
+  if (tab === 'vacc') h += tabVacc(c);
+  if (tab === 'money') h += tabMoney(c);
+  if (tab === 'sum') h += tabSum(c);
+  if (tab === 'weight') h += tabWeight(c);
+  if (tab === 'edit') h += tabEdit(c);
+  return h;
+}
+
+function tabDaily(c) {
+  let h = `<div class="card"><h2>تسجيل يوم</h2>
+    <p class="muted">املأ ما تريد فقط. لو حفظت نفس التاريخ مرة ثانية، تتحدث الخانات المكتوبة ويبقى الباقي.</p>
+    <div class="row">
+      <div><label>التاريخ</label><input type="date" id="dDate" value="${today()}"></div>
+      <div><label>متوسط وزن الفرخة (جرام)</label><input type="number" inputmode="decimal" id="dW"></div>
+      <div><label>النفوق (عدد)</label><input type="number" inputmode="numeric" id="dDead"></div>
+      <div><label>العلف (كجم)</label><input type="number" inputmode="decimal" step="0.1" id="dFeed"></div>
+      <div><label>المياه (لتر)</label><input type="number" inputmode="decimal" step="0.1" id="dWater"></div>
+      <div><label>ملاحظات</label><input id="dNote"></div>
+    </div>
+    <button onclick="addDaily()">حفظ اليوم</button></div>
+    <div class="card scroll"><h2>السجل</h2><table><tr><th>التاريخ</th><th>عمر</th><th>نفوق</th><th>علف</th><th>مياه</th><th>وزن</th><th></th></tr>`;
+  (c.daily || []).slice().reverse().forEach(d => {
+    h += `<tr><td>${esc(d.date)}${d.note ? '<br><span class="muted">' + esc(d.note) + '</span>' : ''}</td><td>${ageOn(c, d.date)}</td><td>${fmt(d.dead)}</td><td>${fmt(d.feedKg,1)}</td><td>${fmt(d.water,1)}</td><td>${n(d.avgWeight) ? fmt(d.avgWeight) : '—'}</td>
+      <td><button class="danger small" onclick="delItem('daily','${d.id}')">×</button></td></tr>`;
+  });
+  return h + `</table></div>`;
+}
+function upsertDay(date, values) {
+  const c = cycle();
+  let d = c.daily.find(x => x.date === date);
+  if (!d) { d = { id: uid(), date, dead: 0, feedKg: 0, water: 0, avgWeight: 0, note: '' }; c.daily.push(d); }
+  Object.assign(d, values);
+  c.daily.sort((a,b) => a.date.localeCompare(b.date));
+  save(); render(); toast('تم الحفظ');
+}
+function addDaily() {
+  const date = document.getElementById('dDate').value;
+  const v = {};
+  [['dDead','dead'],['dFeed','feedKg'],['dWater','water'],['dW','avgWeight']].forEach(([id,k]) => { const x = document.getElementById(id).value; if (x !== '') v[k] = Math.max(0, n(x)); });
+  const note = document.getElementById('dNote').value.trim(); if (note) v.note = note;
+  if (!date || !Object.keys(v).length) return toast('اكتب التاريخ وقيمة واحدة على الأقل');
+  upsertDay(date, v);
+}
+
+function tabWeight(c) {
+  let h = `<div class="card"><h2>وزن عينة</h2>
+    <p class="muted">زِن مجموعة فراخ من أماكن مختلفة في العنبر، واكتب عددها ووزنها الكلي. التطبيق يحسب المتوسط ويحفظه.</p>
+    <div class="row"><div><label>التاريخ</label><input type="date" id="wDate" value="${today()}"></div>
+    <div><label>عدد فراخ العينة</label><input type="number" inputmode="numeric" id="wCount" value="10"></div>
+    <div><label>الوزن الكلي للعينة (كجم)</label><input type="number" inputmode="decimal" step="0.01" id="wTotal"></div></div>
+    <button onclick="addSample()">احسب واحفظ</button></div>`;
+  const rows = c.daily.filter(d => n(d.avgWeight) > 0);
+  h += `<div class="card"><h2>وزنك مقابل معيار كوب 500</h2>${chart(c, rows)}
+    <div class="scroll"><table><tr><th>عمر</th><th>وزنك (جم)</th><th>المعيار</th><th>الفرق</th></tr>`;
+  rows.slice().reverse().forEach(d => {
+    const a = ageOn(c, d.date), w = stdW(a), diff = w ? (d.avgWeight - w) / w * 100 : 0;
+    h += `<tr><td>${a}</td><td>${fmt(d.avgWeight)}</td><td>${w ? fmt(w) : '—'}</td><td style="color:${diff < -10 ? 'var(--red)' : 'inherit'}">${w ? '<span dir="ltr">' + (diff > 0 ? '+' : '') + fmt(diff,1) + '%</span>' : '—'}</td></tr>`;
+  });
+  return h + `</table></div><p class="muted">المعيار من دليل Cobb500 لسنة 2022 (خليط ذكور وإناث) في ظروف إدارة جيدة، وعمر يوم البداية = صفر. لو سلالتك كوب 400 أو غيرها فاعتبره استرشادياً.</p></div>`;
+}
+function addSample() {
+  const count = n(document.getElementById('wCount').value), total = n(document.getElementById('wTotal').value), date = document.getElementById('wDate').value;
+  if (!date || count <= 0 || total <= 0) return toast('اكتب عدد العينة ووزنها الكلي');
+  upsertDay(date, { avgWeight: Math.round(total * 1000 / count) });
+}
+function chart(c, rows) {
+  const pts = rows.map(d => [ageOn(c, d.date), n(d.avgWeight)]).filter(p => p[0] >= 0 && p[0] <= 49);
+  const maxA = Math.max(35, ...pts.map(p => p[0]));
+  const maxW = Math.max(stdW(maxA), ...pts.map(p => p[1]));
+  const X = a => 8 + a / maxA * 304, Y = w => 150 - w / maxW * 135;
+  const std = STD_W.slice(0, maxA + 1).map((w, a) => X(a) + ',' + Y(w)).join(' ');
+  return `<svg viewBox="0 0 320 170" style="width:100%;direction:ltr">
+    <line x1="8" y1="150" x2="312" y2="150" stroke="#bbb"/>
+    <polyline points="${std}" fill="none" stroke="#999" stroke-width="2" stroke-dasharray="4 3"/>
+    <polyline points="${pts.map(p => X(p[0]) + ',' + Y(p[1])).join(' ')}" fill="none" stroke="#1b7a4b" stroke-width="2.5"/>
+    ${pts.map(p => `<circle cx="${X(p[0])}" cy="${Y(p[1])}" r="3.5" fill="#1b7a4b"/>`).join('')}
+    <text x="8" y="164" font-size="10" fill="#777">0</text><text x="312" y="164" font-size="10" fill="#777" text-anchor="end">${maxA} يوم</text>
+    <text x="8" y="12" font-size="10" fill="#777">${fmt(maxW)} جم</text></svg>
+    <p class="muted">الخط الأخضر: وزنك. المتقطع: المعيار.</p>`;
+}
+
+function alerts(c) {
+  if (c.status === 'closed') return '';
+  const k = calc(c), age = ageOn(c, today()), out = [];
+  const d = c.daily[c.daily.length - 1];
+  if (d) {
+    const before = k.alive + n(d.dead);
+    if (before && n(d.dead) >= 2 && n(d.dead) / before > 0.005) out.push(['bad', `نفوق مرتفع يوم ${esc(d.date)}: ${fmt(d.dead)} فرخة. راجع الحرارة والتهوية واتصل بالطبيب البيطري.`]);
+    if (n(d.feedKg) && n(d.water)) { const r = d.water / d.feedKg; if (r < 1.5 || r > 2.5) out.push(['', `نسبة المياه للعلف يوم ${esc(d.date)} = ${fmt(r,1)} (المعتاد تقريباً 1.6 إلى 2.2، وترتفع في الحر). راجع الشفاطات والسقايات والصحة.`]); }
+  }
+  if (k.weightDate) { const w = stdW(ageOn(c, k.weightDate)); if (w && k.avgW < w * 0.9) out.push(['', `آخر وزن أقل من المعيار بنسبة ${fmt((1 - k.avgW / w) * 100)}%.`]); }
+  if (age >= 7 && (!k.weightDate || ageOn(c, today()) - ageOn(c, k.weightDate) > 7)) out.push(['', 'مر أكثر من أسبوع بدون وزن. خذ عينة من تبويب الأوزان.']);
+  c.vaccines.filter(v => !v.done && v.day - age <= 1).forEach(v => out.push([v.day < age ? 'bad' : '', `تحصين ${v.day < age ? 'متأخر' : 'مستحق'}: ${esc(v.name)} (عمر ${v.day} يوم)`]));
+  c.meds.forEach(m => { if (n(m.withdraw)) { const end = new Date(Date.parse(m.date) + n(m.withdraw) * 86400000).toISOString().slice(0,10); if (today() < end) out.push(['bad', `فترة سحب ${esc(m.name)}: لا تبع قبل ${end}.`]); } });
+  return out.map(([cls, t]) => `<div class="alert ${cls}">⚠️ ${t}</div>`).join('');
+}
+
+function tabEdit(c) {
+  return `<div class="card"><h2>تعديل بيانات الدورة</h2>
+    <label>الاسم</label><input id="xName" value="${esc(c.name)}">
+    <div class="row"><div><label>تاريخ البداية</label><input type="date" id="xStart" value="${esc(c.start)}"></div>
+    <div><label>عدد الكتاكيت</label><input type="number" id="xChicks" value="${c.chicks}"></div>
+    <div><label>سعر الكتكوت</label><input type="number" step="0.01" id="xChickPrice" value="${c.chickPrice}"></div>
+    <div><label>سعر كيلو العلف</label><input type="number" step="0.01" id="xFeedPrice" value="${c.feedPrice}"></div></div>
+    <button onclick="saveEdit()">حفظ التعديل</button></div>`;
+}
+function saveEdit() {
+  const c = cycle(), g = id => document.getElementById(id).value;
+  if (!g('xName').trim() || !g('xStart')) return toast('الاسم وتاريخ البداية مطلوبان');
+  Object.assign(c, { name: g('xName').trim(), start: g('xStart'), chicks: n(g('xChicks')), chickPrice: n(g('xChickPrice')), feedPrice: n(g('xFeedPrice')) });
+  save(); render(); toast('تم التعديل');
+}
+
+function tabMeds(c) {
+  let h = `<div class="card"><h2>إضافة دواء</h2>
+    <div class="row">
+      <div><label>الاسم</label><input id="mName"></div>
+      <div><label>النوع</label><input id="mType" placeholder="مضاد حيوي / فيتامين ..."></div>
+      <div><label>الجرعة</label><input id="mDose"></div>
+      <div><label>الكمية</label><input id="mQty"></div>
+      <div><label>التكلفة</label><input type="number" step="0.01" id="mCost"></div>
+      <div><label>التاريخ</label><input type="date" id="mDate" value="${today()}"></div>
+      <div><label>فترة السحب (أيام، من النشرة)</label><input type="number" id="mWd"></div>
+    </div><button onclick="addMed()">حفظ</button></div>
+    <div class="card"><table><tr><th>التاريخ</th><th>الاسم</th><th>النوع</th><th>الجرعة</th><th>الكمية</th><th>التكلفة</th><th></th></tr>`;
+  (c.meds || []).forEach(m => {
+    h += `<tr><td>${esc(m.date)}</td><td>${esc(m.name)}</td><td>${esc(m.type)}</td><td>${esc(m.dose)}</td><td>${esc(m.qty)}</td><td>${fmt(m.cost,2)}</td>
+      <td><button class="danger small" onclick="delItem('meds','${m.id}')">×</button></td></tr>`;
+  });
+  return h + `</table></div>`;
+}
+function addMed() {
+  const c = cycle();
+  c.meds.push({ id: uid(), name: mName.value, type: mType.value, dose: mDose.value, qty: mQty.value,
+    cost: n(mCost.value), date: mDate.value, withdraw: n(mWd.value) });
+  save(); render();
+}
+
+const DEFAULT_VACC = [
+  ['نيوكاسل (لاسوتا)', 7], ['جامبورو / IBD', 14], ['نيوكاسل (منشطة)', 21], ['فيتامينات مقوية', 3], ['فيتامينات مقوية', 10]
+];
+function tabVacc(c) {
+  if (!c.vaccines.length) {
+    c.vaccines = DEFAULT_VACC.map(([name, day]) => ({ id: uid(), name, day, done: false, date: '', cost: 0 }));
+    save();
+  }
+  let h = `<div class="card"><h2>جدول التحصينات والفيتامينات</h2>
+    <p class="muted">اليوم = عمر الكتاكيت بالأيام. علّم التحصين عند تنفيذه. المواعيد المبدئية مثال فقط، راجعها مع الطبيب البيطري.</p>
+    <div class="row"><div><label>اسم التحصين</label><input id="vName"></div>
+    <div><label>اليوم</label><input type="number" id="vDay"></div></div>
+    <button onclick="addVacc()">إضافة</button></div>
+    <div class="card scroll"><table><tr><th>اليوم</th><th>التحصين</th><th>تم؟</th><th>التاريخ</th><th>التكلفة</th></tr>`;
+  c.vaccines.slice().sort((a,b) => a.day - b.day).forEach(v => {
+    h += `<tr><td>${v.day}</td><td>${esc(v.name)}</td>
+      <td><input type="checkbox" ${v.done?'checked':''} onchange="toggleVacc('${v.id}',this.checked)"></td>
+      <td><input type="date" value="${esc(v.date)}" onchange="setVaccDate('${v.id}',this.value)" style="margin:0;padding:2px"></td>
+      <td><input type="number" value="${v.cost || ''}" onchange="setVaccCost('${v.id}',this.value)" style="margin:0;padding:2px;width:64px"></td></tr>`;
+  });
+  return h + `</table></div>`;
+}
+function addVacc() {
+  const c = cycle();
+  c.vaccines.push({ id: uid(), name: vName.value, day: n(vDay.value), done: false, date: '', cost: 0 });
+  save(); render();
+}
+function toggleVacc(id, v) { const x = cycle().vaccines.find(y => y.id === id); x.done = v; if (v && !x.date) x.date = today(); save(); render(); }
+function setVaccCost(id, v) { cycle().vaccines.find(y => y.id === id).cost = n(v); save(); }
+function setVaccDate(id, d) { cycle().vaccines.find(y => y.id === id).date = d; save(); }
+
+function tabMoney(c) {
+  let h = `<div class="card"><h2>مصروف</h2>
+    <div class="row"><div><label>البند</label><input id="eName" placeholder="كهرباء، نقل، عمالة..."></div>
+    <div><label>المبلغ</label><input type="number" step="0.01" id="eAmt"></div>
+    <div><label>التاريخ</label><input type="date" id="eDate" value="${today()}"></div></div>
+    <button onclick="addExp()">حفظ المصروف</button></div>
+    <div class="card"><h2>بيع دفعة</h2>
+    <div class="row"><div><label>التاريخ</label><input type="date" id="sDate" value="${today()}"></div>
+    <div><label>عدد الفراخ المباعة</label><input type="number" id="sBirds"></div>
+    <div><label>الوزن (كجم)</label><input type="number" step="0.1" id="sKg"></div>
+    <div><label>سعر الكيلو</label><input type="number" step="0.01" id="sPrice"></div></div>
+    <button onclick="addSale()">حفظ البيع</button></div>
+    <div class="card"><h2>المصروفات</h2><table><tr><th>التاريخ</th><th>البند</th><th>المبلغ</th><th></th></tr>`;
+  (c.expenses || []).forEach(e => h += `<tr><td>${esc(e.date)}</td><td>${esc(e.name)}</td><td>${fmt(e.amount,2)}</td><td><button class="danger small" onclick="delItem('expenses','${e.id}')">×</button></td></tr>`);
+  h += `</table></div><div class="card"><h2>المبيعات</h2><table><tr><th>التاريخ</th><th>كجم</th><th>سعر</th><th>الإجمالي</th><th></th></tr>`;
+  (c.sales || []).forEach(s => h += `<tr><td>${esc(s.date)}</td><td>${fmt(s.kg,1)}</td><td>${fmt(s.price,2)}</td><td>${fmt(n(s.kg)*n(s.price),2)}</td><td><button class="danger small" onclick="delItem('sales','${s.id}')">×</button></td></tr>`);
+  return h + `</table></div>`;
+}
+function addExp() {
+  const c = cycle();
+  c.expenses.push({ id: uid(), name: eName.value, amount: n(eAmt.value), date: eDate.value });
+  save(); render();
+}
+function addSale() {
+  const c = cycle();
+  if (n(sBirds.value) <= 0 || n(sKg.value) <= 0 || n(sPrice.value) <= 0) return toast('اكتب العدد والوزن والسعر');
+  if (n(sBirds.value) > calc(c).alive) return toast('العدد المباع أكبر من الموجود');
+  c.sales.push({ id: uid(), date: sDate.value, kg: n(sKg.value), birds: n(sBirds.value), price: n(sPrice.value) });
+  save(); render();
+}
+function delItem(list, id) {
+  if (!sure(id)) return;
+  const c = cycle(); c[list] = c[list].filter(x => x.id !== id); save(); render();
+}
+
+function tabSum(c) {
+  const k = calc(c);
+  const p = latestPrice();
+  return `<div class="card"><h2>الملخص</h2>
+    <div class="kpi">
+      <div>العدد الحالي<b>${fmt(k.alive)}</b></div>
+      <div>إجمالي النفوق<b>${fmt(k.dead)} (${fmt(k.mort,1)}%)</b></div>
+      <div>إجمالي العلف (كجم)<b>${fmt(k.feedKg,1)}</b></div>
+      <div>معامل التحويل<b>${fmt(k.fcr,2)}</b></div>
+      <div>الوزن الحي المتبقي (كجم)<b>${fmt(k.liveKg,1)}</b></div>
+      <div>قيمته بسعر البورصة${p ? '' : ' (أدخل السعر)'}<b>${fmt(k.marketValue)}</b></div>
+      <div>تكلفة الكتاكيت<b>${fmt(k.chickCost)}</b></div>
+      <div>تكلفة العلف<b>${fmt(k.feedCost)}</b></div>
+      <div>الأدوية والتحصينات<b>${fmt(k.medCost + k.vaccCost, 2)}</b></div>
+      <div>مصروفات أخرى<b>${fmt(k.expCost, 2)}</b></div>
+      <div>إجمالي التكاليف<b>${fmt(k.costs)}</b></div>
+      <div>إجمالي المبيعات<b>${fmt(k.revenue)}</b></div>
+      <div class="${k.expected < 0 ? 'neg' : ''}">الربح المتوقع لو بعت اليوم<b>${p ? fmt(k.expected) : '—'}</b></div>
+      <div>سعر التعادل للكيلو<b>${fmt(k.breakEven,2)}</b></div>
+      <div class="${k.net < 0 ? 'neg' : ''}" style="grid-column:span 2">صافي الربح<b>${fmt(k.net)}</b></div>
+    </div>
+    ${forecast(c, k)}
+    <button class="ghost" onclick="share()">نسخ تقرير مختصر</button>
+    <p class="muted">التكاليف تشمل الكتاكيت والعلف والأدوية والتحصينات والمصروفات. صافي الربح = المبيعات − التكاليف. الوزن الحي المتبقي يُحسب من آخر متوسط وزن مسجل.</p>
+  </div>`;
+}
+
+function forecast(c, k) {
+  const age = Math.max(0, ageOn(c, today()));
+  if (c.status === 'closed' || age >= 49) return '';
+  const kg = (cumF(age + 7) - cumF(age)) * k.alive / 1000;
+  return `<p>العلف المتوقع للأيام السبعة القادمة: <b>${fmt(kg)} كجم</b> (حوالي ${fmt(kg / 50, 1)} شيكارة 50 كجم) بتكلفة ${fmt(kg * c.feedPrice)} جنيه تقريباً.</p>`;
+}
+function share() {
+  const c = cycle(), k = calc(c);
+  const t = `${c.name}\nالعمر: ${Math.max(0, ageOn(c, today()))} يوم\nالعدد: ${fmt(k.alive)}\nالنفوق: ${fmt(k.mort,1)}%\nمتوسط الوزن: ${fmt(k.avgW)} جم\nالعلف: ${fmt(k.feedKg,1)} كجم\nالتكاليف: ${fmt(k.costs)}\nالمبيعات: ${fmt(k.revenue)}`;
+  copyText(t, 'تم نسخ التقرير');
+}
+function copyText(t, ok) {
+  const fallback = () => { const a = document.createElement('textarea'); a.value = t; document.body.appendChild(a); a.select(); const done = document.execCommand('copy'); a.remove(); toast(done ? ok : 'تعذر النسخ'); };
+  if (navigator.clipboard) navigator.clipboard.writeText(t).then(() => toast(ok), fallback); else fallback();
+}
+
+// ===== المقارنة =====
+function viewCompare() {
+  if (!db.cycles.length) return `<p class="muted">أضف دورات أولاً.</p>`;
+  let h = `<div class="card scroll"><h2>مقارنة الدورات</h2><table>
+    <tr><th>الدورة</th><th>الكتاكيت</th><th>النفوق%</th><th>العلف كجم</th><th>معامل التحويل</th><th>آخر وزن (جم)</th><th>الربح</th></tr>`;
+  db.cycles.forEach(c => {
+    const k = calc(c);
+    h += `<tr><td>${esc(c.name)}</td><td>${fmt(c.chicks)}</td><td>${fmt(k.mort,1)}</td><td>${fmt(k.feedKg,1)}</td><td>${fmt(k.fcr,2)}</td><td>${fmt(k.avgW)}</td><td>${fmt(k.net)}</td></tr>`;
+  });
+  return h + `</table></div>`;
+}
+
+// ===== سعر البورصة =====
+function viewPrice() {
+  const p = latestPrice();
+  let h = `<div class="card"><h2>سعر كيلو الفراخ اليوم</h2>
+    <p class="muted">أدخل السعر الذي تنشره البورصة المصرية (التطبيق لا يجلبه تلقائياً).</p>
+    <div class="row"><div><label>التاريخ</label><input type="date" id="pDate" value="${today()}"></div>
+    <div><label>السعر (جنيه/كجم)</label><input type="number" step="0.01" id="pPrice"></div></div>
+    <button onclick="addPrice()">حفظ السعر</button>
+    ${p ? `<p>آخر سعر: <b>${fmt(p.price,2)}</b> جنيه/كجم (${esc(p.date)})</p>` : ''}</div>`;
+  if (db.cycles.length) {
+    h += `<div class="card"><h2>قيمة الفراخ الحالية حسب الأوزان</h2><table><tr><th>الدورة</th><th>الوزن الحي (كجم)</th><th>القيمة</th></tr>`;
+    db.cycles.forEach(c => {
+      const k = calc(c);
+      h += `<tr><td>${esc(c.name)}</td><td>${fmt(k.liveKg,1)}</td><td>${p ? fmt(k.marketValue) : '—'}</td></tr>`;
+    });
+    h += `</table></div>`;
+  }
+  h += `<div class="card"><h2>سجل الأسعار</h2><table><tr><th>التاريخ</th><th>السعر</th></tr>`;
+  db.prices.slice().reverse().forEach(x => h += `<tr><td>${esc(x.date)}</td><td>${fmt(x.price,2)}</td></tr>`);
+  return h + `</table></div>`;
+}
+function addPrice() {
+  const price = n(pPrice.value); if (price <= 0 || !pDate.value) return toast('أدخل التاريخ والسعر');
+  db.prices = db.prices.filter(x => x.date !== pDate.value);
+  db.prices.push({ date: pDate.value, price }); db.prices.sort((a,b) => a.date.localeCompare(b.date));
+  save(); render();
+}
+
+// ===== نسخ احتياطي =====
+function exportData() {
+  const blob = new Blob([JSON.stringify(db, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = 'cobb-backup-' + today() + '.json'; a.click();
+}
+function importData(e) {
+  const f = e.target.files[0]; if (!f) return;
+  const r = new FileReader();
+  r.onload = () => { try { const x = JSON.parse(r.result); if (!Array.isArray(x.cycles) || !Array.isArray(x.prices)) throw 0; db = x; save(); render(); toast('تم الاستيراد'); } catch { toast('ملف غير صالح'); } };
+  r.readAsText(f);
+}
+
+render();
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js');
+</script>
+</body>
+</html>
